@@ -1,0 +1,23 @@
+# SME AI Opportunity Audit System
+# Full Python environment — run with: pip install -r requirements.txt
+
+# ─── Agent orchestration ────────────────────────────────────────────────────
+langgraph>=0.2.0
+langchain-openai>=0.2.0
+langchain-anthropic>=0.2.0
+
+# ─── Report generation ─────────────────────────────────────────────────────
+python-docx>=1.1.0
+jinja2>=3.1.0
+
+# ─── Database ───────────────────────────────────────────────────────────────
+psycopg2-binary>=2.9.9
+
+# ─── Utilities ─────────────────────────────────────────────────────────────
+python-dotenv>=1.0.0
+requests>=2.31.0
+
+# ─── Web Framework ─────────────────────────────────────────────────────────
+fastapi>=0.104.0
+uvicorn>=0.24.0
+httpx>=0.25.0

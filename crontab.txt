@@ -1,0 +1,14 @@
+# SME Audit System — Production Crontab
+# Installed: 2026-05-30
+
+# Process scheduled audits every 15 min
+*/15 * * * * cd /Users/root1/sme-audit-system && PYTHONPATH=/Users/root1 DIRECTUS_TOKEN=$(cat /tmp/directus_token.txt) DATABASE_URL="postgresql://sme_admin:sme_secure_password_123@localhost:5432/sme_audit" DEEPSEEK_API_KEY="sk-8a3ae24d67a34cd79ab0f5f40ee74e08" LLM_PROVIDER="deepseek" python3 cron/run_audit_on_leads.py >> /tmp/audit_cron.log 2>&1
+
+# Generate and deliver DOCX reports every 15 min
+*/15 * * * * cd /Users/root1/sme-audit-system && PYTHONPATH=/Users/root1 DIRECTUS_TOKEN=$(cat /tmp/directus_token.txt) DATABASE_URL="postgresql://sme_admin:sme_secure_password_123@localhost:5432/sme_audit" DEEPSEEK_API_KEY="sk-8a3ae24d67a34cd79ab0f5f40ee74e08" LLM_PROVIDER="deepseek" python3 cron/run_report_delivery.py >> /tmp/report_cron.log 2>&1
+
+# Health watchdog every 5 min (silent when OK, logs failures only)
+*/5 * * * * cd /Users/root1/sme-audit-system && PYTHONPATH=/Users/root1 python3 cron/health_watchdog.py >> /tmp/health.log 2>&1
+
+# Refresh Directus token daily at 6am
+0 6 * * * curl -s -X POST http://localhost:3020/auth/login -H "Content-Type: application/json" -d '{"email":"admin@smeaudit.io","password":"PASSWORD-REDACTED!"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['data']['access_token'])" > /tmp/directus_token.txt

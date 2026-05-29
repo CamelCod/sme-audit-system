@@ -1,0 +1,111 @@
+{
+  "name": "SME Lead Capture Pipeline",
+  "description": "Receives form POST → creates Directus lead → sends Gmail confirmation email",
+  "template": {
+    "flow": [
+      {
+        "id": "trigger",
+        "type": "customWebhooks",
+        "module": "customWebhooks/customWebhooks",
+        "name": "Form Submission (Webhook)",
+        "parameters": {
+          "port": 3002,
+          "path": "sme-lead-capture"
+        },
+        "filters": {},
+        "output": {
+          "schema": {
+            "full_name": {"type": "string", "label": "Full Name"},
+            "work_email": {"type": "string", "label": "Work Email"},
+            "company_name": {"type": "string", "label": "Company Name"},
+            "employee_count": {"type": "string", "label": "Employee Count"},
+            "utm_source": {"type": "string", "label": "UTM Source"},
+            "utm_campaign": {"type": "string", "label": "UTM Campaign"},
+            "utm_content": {"type": "string", "label": "UTM Content"}
+          }
+        }
+      },
+      {
+        "id": "directus_create_contact",
+        "type": "directus",
+        "module": "directus/createRecord",
+        "name": "Create Contact in Directus",
+        "parameters": {
+          "host": "http://sme-directus:8055",
+          "token": "{{DIRECTUS_TOKEN}}",
+          "collection": "contacts",
+          "record": {
+            "full_name": "{{trigger.full_name}}",
+            "work_email": "{{trigger.work_email}}",
+            "role_type": "client"
+          }
+        }
+      },
+      {
+        "id": "directus_create_lead",
+        "type": "directus",
+        "module": "directus/createRecord",
+        "name": "Create Lead in Directus",
+        "parameters": {
+          "host": "http://sme-directus:8055",
+          "token": "{{DIRECTUS_TOKEN}}",
+          "collection": "leads",
+          "record": {
+            "contact_id": "{{directus_create_contact.data.id}}",
+            "source": "{{trigger.utm_source || 'linkedin'}}",
+            "pipeline_stage": "qualified",
+            "utm_source": "{{trigger.utm_source}}",
+            "utm_campaign": "{{trigger.utm_campaign}}",
+            "utm_content": "{{trigger.utm_content}}"
+          }
+        },
+        "dependsOn": ["directus_create_contact"]
+      },
+      {
+        "id": "directus_create_project",
+        "type": "directus",
+        "module": "directus/createRecord",
+        "name": "Create Audit Project in Directus",
+        "parameters": {
+          "host": "http://sme-directus:8055",
+          "token": "{{DIRECTUS_TOKEN}}",
+          "collection": "audit_projects",
+          "record": {
+            "contact_id": "{{directus_create_contact.data.id}}",
+            "lead_id": "{{directus_create_lead.data.id}}",
+            "status": "scheduled",
+            "target_completion_date": "{{formatDate(addDays(now; 14); 'YYYY-MM-DD')}}"
+          }
+        },
+        "dependsOn": ["directus_create_lead"]
+      },
+      {
+        "id": "send_confirmation_email",
+        "type": "google",
+        "module": "google/gmail/sendEmail",
+        "name": "Send Confirmation Email via Gmail",
+        "parameters": {
+          "oauth2": {
+            "accessToken": "{{google_oauth2_access_token}}",
+            "clientId": "{{google_oauth2_client_id}}",
+            "clientSecret": "{{google_oauth2_client_secret}}",
+            "refreshToken": "{{google_oauth2_refresh_token}}"
+          },
+          "to": "{{trigger.work_email}}",
+          "from": "SME AI Audit <aihamalhawar@gmail.com>",
+          "subject": "Your SME Audit is Confirmed — What Happens Next",
+          "body": {
+            "html": "<div style=\"font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;\">\n  <h2 style=\"color: #1a56db;\">✓ Your SME AI Audit Request is Confirmed</h2>\n  <p>Hi <strong>{{trigger.full_name}}</strong>,</p>\n  <p>Thank you for starting your SME AI Opportunity Audit{{#if trigger.company_name}} for <strong>{{trigger.company_name}}</strong>{{/if}}. We have received your information and our team will begin the assessment within <strong>2 business days</strong>.</p>\n  <hr style=\"border: none; border-top: 1px solid #e5e7eb;\"/>\n  <h3 style=\"color: #374151;\">What happens next:</h3>\n  <ol style=\"color: #4b5563; line-height: 1.8;\">\n    <li><strong>Within 24 hours:</strong> You will receive a secondary intake form.</li>\n    <li><strong>Day 2–3:</strong> We schedule a 45-minute discovery call.</li>\n    <li><strong>Day 14:</strong> You receive your full written audit report.</li>\n  </ol>\n  <p>If you have any process documents, system access credentials, or screenshots that would help us understand your operations, please reply and attach them.</p>\n  <p>We look forward to helping you find the cash leakage hiding in your business.</p>\n  <p style=\"color: #6b7280; font-size: 12px; margin-top: 30px;\">\n    SME AI Opportunity Audit System<br/>AgentCraft Consultancy\n  </p>\n</div>"
+          }
+        },
+        "dependsOn": ["directus_create_lead"]
+      }
+    ],
+    "connections": [
+      {"from": "trigger", "to": "directus_create_contact"},
+      {"from": "directus_create_contact", "to": "directus_create_lead"},
+      {"from": "directus_create_lead", "to": "directus_create_project"},
+      {"from": "directus_create_lead", "to": "send_confirmation_email"}
+    ]
+  }
+}

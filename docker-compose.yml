@@ -1,0 +1,265 @@
+networks:
+  sme-audit:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  n8n_data:
+  minio_data:
+  opnform_db_data:
+  opnform_redis_data:
+  opnform_storage:
+
+services:
+  # ─── Database ────────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: sme-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: sme_audit
+      POSTGRES_USER: sme_admin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports:
+      - "5432:5432"
+    networks:
+      - sme-audit
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sme_admin -d sme_audit"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─── Landing Page (Next.js) ──────────────────────────────────────────────────
+  landing-page:
+    build:
+      context: ./landing-page
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_LEAD_RELAY_URL: http://localhost:3002/lead
+    container_name: sme-landing
+    restart: unless-stopped
+    ports:
+      - "3100:3000"
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_WEBAPP_URL: http://localhost:3000
+      NEXT_PUBLIC_LEAD_RELAY_URL: http://localhost:3002/lead
+      FORM_WEBHOOK_URL: http://n8n:5678/webhook/sme-lead
+    networks:
+      - sme-audit
+    depends_on:
+      - n8n
+
+  # ─── Workflow Automation (n8n) ───────────────────────────────────────────────
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: sme-n8n
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      N8N_BASIC_AUTH_ACTIVE: "true"
+      N8N_BASIC_AUTH_USER: admin
+      N8N_BASIC_AUTH_PASSWORD: ${N8N_PASSWORD}
+      N8N_HOST: 0.0.0.0
+      N8N_PORT: 5678
+      N8N_PROTOCOL: http
+      WEBHOOK_URL: http://localhost:5678
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: sme_audit
+      DB_POSTGRESDB_USER: sme_admin
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD}
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: 168
+      GENERIC_TIMEZONE: America/New_York
+    volumes:
+      - n8n_data:/home/node/.n8n
+    networks:
+      - sme-audit
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # ─── Admin/Web App (Directus) ────────────────────────────────────────────────
+  directus:
+    image: directus/directus:latest
+    container_name: sme-directus
+    restart: unless-stopped
+    ports:
+      - "3020:8055"
+    environment:
+      KEY: ${DIRECTUS_KEY}
+      SECRET: ${DIRECTUS_SECRET}
+      ADMIN_EMAIL: ${DIRECTUS_ADMIN_EMAIL}
+      ADMIN_PASSWORD: ${DIRECTUS_ADMIN_PASSWORD}
+      DB_CLIENT: pg
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_DATABASE: sme_audit
+      DB_USER: sme_admin
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      CACHE_ENABLED: "true"
+      CACHE_STORE: memory
+      QUEUE_ENABLED: "true"
+      ALLOW_ICONS: "true"
+      ALLOW_UPLOADS: "true"
+      UPLOAD_SIZE_LIMIT: 50
+    volumes:
+      - ./storage:/directus/upload
+    networks:
+      - sme-audit
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # ─── Storage (MinIO - optional, filesystem used by default) ──────────────────
+  minio:
+    image: minio/minio:latest
+    container_name: sme-minio
+    restart: unless-stopped
+    ports:
+      - "3030:9000"
+      - "3031:9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_PASSWORD}
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio_data:/data
+    networks:
+      - sme-audit
+
+  # ══════════════════════════════════════════════════════════════════════════════
+  # ─── Qualification Form (OpnForm) ───────────────────────────────────────────
+  # Architecture: nginx ingress -> /api/* -> PHP-FPM API; /* -> Next.js Client
+  # ══════════════════════════════════════════════════════════════════════════════
+  opnform-db:
+    image: postgres:15-alpine
+    container_name: opnform-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: opnform
+      POSTGRES_USER: opnform
+      POSTGRES_PASSWORD: ${OPNFORM_DB_PASSWORD}
+    volumes:
+      - opnform_db_data:/var/lib/postgresql/data
+    networks:
+      - sme-audit
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U opnform -d opnform"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  opnform-redis:
+    image: redis:7-alpine
+    container_name: opnform-redis
+    restart: unless-stopped
+    volumes:
+      - opnform_redis_data:/data
+    networks:
+      - sme-audit
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  opnform-api:
+    image: jhumanj/opnform-api:latest
+    container_name: opnform-api
+    restart: unless-stopped
+    volumes:
+      - opnform_storage:/usr/share/nginx/html/storage:rw
+    env_file:
+      - ./opnform/api.env
+    depends_on:
+      opnform-db:
+        condition: service_healthy
+      opnform-redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "php /usr/share/nginx/html/artisan about || exit 1"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 60s
+    networks:
+      - sme-audit
+
+  opnform-worker:
+    image: jhumanj/opnform-api:latest
+    container_name: opnform-worker
+    restart: unless-stopped
+    command: ["php", "artisan", "queue:work"]
+    env_file:
+      - ./opnform/api.env
+    depends_on:
+      opnform-db:
+        condition: service_healthy
+      opnform-redis:
+        condition: service_healthy
+    networks:
+      - sme-audit
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f 'php artisan queue:work' > /dev/null || exit 1"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+
+  opnform-scheduler:
+    image: jhumanj/opnform-api:latest
+    container_name: opnform-scheduler
+    restart: unless-stopped
+    command: ["php", "artisan", "schedule:work"]
+    env_file:
+      - ./opnform/api.env
+    depends_on:
+      opnform-db:
+        condition: service_healthy
+      opnform-redis:
+        condition: service_healthy
+    networks:
+      - sme-audit
+
+  opnform-client:
+    image: jhumanj/opnform-client:latest
+    container_name: opnform-client
+    restart: unless-stopped
+    env_file:
+      - ./opnform/client.env
+    depends_on:
+      opnform-api:
+        condition: service_healthy
+    networks:
+      - sme-audit
+
+  # nginx reverse-proxy: routes /api/* -> PHP-FPM API, /* -> Next.js Client
+  opnform-ingress:
+    image: nginx:1-alpine
+    container_name: opnform-ingress
+    restart: unless-stopped
+    volumes:
+      - ./opnform/nginx.conf:/etc/nginx/templates/default.conf.template:ro
+    environment:
+      NGINX_MAX_BODY_SIZE: "64m"
+    depends_on:
+      opnform-api:
+        condition: service_started
+      opnform-client:
+        condition: service_started
+    ports:
+      - "3010:80"
+    networks:
+      - sme-audit
+    healthcheck:
+      test: ["CMD-SHELL", "nginx -t && curl -f http://localhost/ || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

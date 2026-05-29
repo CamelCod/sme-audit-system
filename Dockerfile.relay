@@ -1,0 +1,14 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+
+# Pre-install dependencies so there is no startup pip install
+RUN pip install --no-cache-dir fastapi uvicorn python-multipart httpx
+
+COPY lead_capture_relay.py /app/lead_capture_relay.py
+WORKDIR /app
+
+EXPOSE 3002
+
+# Run directly as PID 1 — no shell wrapper
+CMD ["python", "lead_capture_relay.py"]
